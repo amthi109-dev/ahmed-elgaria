@@ -63,7 +63,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
   return (
     <div
-      className="absolute inset-y-4 right-4 z-30 w-[min(390px,calc(100vw-2rem))] flex flex-col rounded-xl bg-[#140f0a]/92 border border-[#c99b49]/45 overflow-hidden shadow-2xl"
+      className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] h-[54dvh] md:h-auto md:inset-x-auto md:inset-y-4 md:right-4 z-30 md:w-[min(390px,calc(100vw-2rem))] flex flex-col rounded-xl bg-[#140f0a]/92 border border-[#c99b49]/45 overflow-hidden shadow-2xl"
       dir="rtl"
     >
       {/* Header */}
@@ -114,7 +114,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       </div>
 
       {/* Items list */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+      <div className="scrollable-panel flex-1 overflow-y-auto p-2.5 md:p-3 space-y-2 md:space-y-2.5">
         {tab === 'horses' &&
           HORSE_CATALOG.map((horse) => {
             const owned = ownedHorses.includes(horse.id);

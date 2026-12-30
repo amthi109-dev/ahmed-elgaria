@@ -722,7 +722,7 @@ export function createRealisticArabianHorse(
  * Built from 42 overlapping rounded billowing cloud lobes, 4 spinning dust-devil funnels,
  * internal amber lightning flash glow, and dense rolling sand front debris.
  */
-export function createStormWall(dustTex: THREE.Texture, tintHex: number): StormWallRig {
+export function createStormWall(dustTex: THREE.Texture, tintHex: number, isMobile = false): StormWallRig {
   const group = new THREE.Group();
   const lobes: StormWallRig['lobes'] = [];
   const funnels: THREE.Group[] = [];
@@ -734,31 +734,32 @@ export function createStormWall(dustTex: THREE.Texture, tintHex: number): StormW
   const midColor = baseColor.clone().lerp(new THREE.Color(0xc87f44), 0.5);
   const crestColor = baseColor.clone().lerp(new THREE.Color(0xf0bd7a), 0.55);
 
-  const lobeGeo = new THREE.SphereGeometry(1, 14, 12);
+  const lobeGeo = new THREE.SphereGeometry(1, isMobile ? 10 : 14, isMobile ? 8 : 12);
   ownedGeos.push(lobeGeo);
 
-  // Build 3 dramatic towering curved amphitheater rows of billowing cloud domes
+  // Build 3 dramatic towering curved amphitheater rows of billowing cloud domes (shared material per row!)
   const rows = [
-    { count: 15, yBase: 26, rMin: 36, rMax: 58, zOff: 0, col: darkBase, op: 0.94 },
-    { count: 14, yBase: 86, rMin: 46, rMax: 72, zOff: 22, col: midColor, op: 0.86 },
-    { count: 13, yBase: 152, rMin: 52, rMax: 84, zOff: 44, col: crestColor, op: 0.72 },
+    { count: isMobile ? 11 : 15, yBase: 26, rMin: 38, rMax: 60, zOff: 0, col: darkBase, op: 0.94 },
+    { count: isMobile ? 10 : 14, yBase: 86, rMin: 48, rMax: 74, zOff: 22, col: midColor, op: 0.86 },
+    { count: isMobile ? 9 : 13, yBase: 152, rMin: 54, rMax: 86, zOff: 44, col: crestColor, op: 0.72 },
   ];
 
   rows.forEach((row, ri) => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: row.col,
+      roughness: 1.0,
+      metalness: 0.0,
+      transparent: true,
+      opacity: row.op,
+      depthWrite: ri === 0,
+    });
+    ownedMats.push(mat);
+
     for (let i = 0; i < row.count; i++) {
       const frac = i / (row.count - 1) - 0.5;
       const x = frac * 760;
       const curveZ = -Math.pow(frac * 2, 2) * 145 + row.zOff;
       const r = row.rMin + Math.random() * (row.rMax - row.rMin);
-      const mat = new THREE.MeshStandardMaterial({
-        color: row.col,
-        roughness: 1.0,
-        metalness: 0.0,
-        transparent: true,
-        opacity: row.op,
-        depthWrite: ri === 0,
-      });
-      ownedMats.push(mat);
 
       const m = new THREE.Mesh(lobeGeo, mat);
       const bx = x + (Math.random() - 0.5) * 28;
@@ -778,7 +779,7 @@ export function createStormWall(dustTex: THREE.Texture, tintHex: number): StormW
   });
 
   // 4 Spinning sand-devil vortices along the leading edge of the wall
-  const ringGeo = new THREE.TorusGeometry(1, 0.22, 6, 16).rotateX(Math.PI / 2);
+  const ringGeo = new THREE.TorusGeometry(1, 0.22, 6, isMobile ? 12 : 16).rotateX(Math.PI / 2);
   const fMat = new THREE.MeshBasicMaterial({
     color: midColor.clone().multiplyScalar(1.1),
     transparent: true,
@@ -821,7 +822,7 @@ export function createStormWall(dustTex: THREE.Texture, tintHex: number): StormW
   group.add(flashGlow);
 
   // Dense turbulent rolling dust debris along the leading wall base
-  const count = 1100;
+  const count = isMobile ? 480 : 1100;
   const pPos = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     pPos[i * 3] = (Math.random() - 0.5) * 460;

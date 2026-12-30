@@ -98,6 +98,9 @@ export class KiroDesertEngine {
   private onContextLost?: () => void;
 
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
+  private resizeObserver: ResizeObserver | null = null;
+  private activeTouchId: number | null = null;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -169,6 +172,10 @@ export class KiroDesertEngine {
     sprint: false,
     jump: false,
     lookBack: false,
+    touchMode: false,
+    touchActive: false,
+    touchSteer: 0,
+    touchThrottle: 0,
   };
   private queuedJump = false;
 
@@ -242,6 +249,10 @@ export class KiroDesertEngine {
     if (!this.ownedRiders.includes(this.selectedRiderId)) this.selectedRiderId = 'nomad';
     if (!this.ownedHorses.includes(this.selectedHorseId)) this.selectedHorseId = 'bay';
 
+    this.isMobile =
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1 && Math.min(window.innerWidth, window.innerHeight) < 900);
+
     this.isSoftwareGl = (() => {
       try {
         const probe = document.createElement('canvas');
@@ -258,15 +269,17 @@ export class KiroDesertEngine {
     })();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
+      alpha: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const maxPr = this.isSoftwareGl ? 1 : this.isMobile ? 1.35 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -274,11 +287,12 @@ export class KiroDesertEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(STAGES[0].fogColor, 0.0011);
-    this.camera = new THREE.PerspectiveCamera(58, w / Math.max(1, h), 0.5, 6500);
+    this.camera = new THREE.PerspectiveCamera(58, w / Math.max(1, h), 0.5, this.isMobile ? 5400 : 6500);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -295,7 +309,8 @@ export class KiroDesertEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xffd29a, 2.35);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shSize = this.isMobile ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shSize, shSize);
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.04;
     Object.assign(this.sunLight.shadow.camera, {
@@ -324,7 +339,7 @@ export class KiroDesertEngine {
     this.ambientWindParticles = this.buildWindParticles();
     this.scene.add(this.ambientWindParticles);
 
-    const dustSys = this.buildDustPool(180);
+    const dustSys = this.buildDustPool(this.isMobile ? 96 : 180);
     this.dustPoints = dustSys.points;
     this.dustPool = dustSys.pool;
     this.scene.add(this.dustPoints);
@@ -500,7 +515,7 @@ export class KiroDesertEngine {
     this.worldGroup.add(this.horseRig.root);
 
     // 10. 3D Volumetric Haboob Sandstorm Wall
-    this.stormRig = createStormWall(this.textures.dustSprite, stage.stormColor);
+    this.stormRig = createStormWall(this.textures.dustSprite, stage.stormColor, this.isMobile);
     this.stormZ = this.course.startZ + stage.stormStartGap;
     this.stormRig.group.position.set(WORLD_HALF_X, 0, this.stormZ);
     this.worldGroup.add(this.stormRig.group);
@@ -603,7 +618,7 @@ export class KiroDesertEngine {
   }
 
   private buildWindParticles(): THREE.Points {
-    const count = 950;
+    const count = this.isMobile ? 420 : 950;
     const pos = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       pos[i * 3] = (Math.random() - 0.5) * 140;
@@ -840,12 +855,58 @@ export class KiroDesertEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', this.handleResize);
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
     const el = this.renderer.domElement;
     el.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mouseup', this.handleMouseUp);
     window.addEventListener('mousemove', this.handleMouseMove);
+    el.addEventListener('touchstart', this.handleTouchStart, { passive: true });
+    el.addEventListener('touchmove', this.handleTouchMove, { passive: true });
+    el.addEventListener('touchend', this.handleTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', this.handleTouchEnd, { passive: true });
     el.addEventListener('webglcontextlost', this.handleContextLost, false);
   }
+
+  private handleTouchStart = (e: TouchEvent): void => {
+    if (this.mode !== 'playing' || this.touchInput.touchMode) return;
+    this.audio.unlock();
+    if (this.activeTouchId === null && e.changedTouches.length > 0) {
+      const t = e.changedTouches[0];
+      this.activeTouchId = t.identifier;
+      this.lastDragX = t.clientX;
+      this.lastDragY = t.clientY;
+    }
+  };
+
+  private handleTouchMove = (e: TouchEvent): void => {
+    if (this.activeTouchId === null || this.mode !== 'playing' || this.touchInput.touchMode) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === this.activeTouchId) {
+        this.cameraYawOffset = clamp(this.cameraYawOffset - (t.clientX - this.lastDragX) * 0.0065, -2.5, 2.5);
+        this.cameraPitchOffset = clamp(this.cameraPitchOffset + (t.clientY - this.lastDragY) * 0.0045, -0.25, 0.65);
+        this.lastDragX = t.clientX;
+        this.lastDragY = t.clientY;
+        break;
+      }
+    }
+  };
+
+  private handleTouchEnd = (e: TouchEvent): void => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.activeTouchId) {
+        this.activeTouchId = null;
+        break;
+      }
+    }
+  };
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
@@ -893,8 +954,10 @@ export class KiroDesertEngine {
   };
 
   private handleResize = (): void => {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const vv = window.visualViewport;
+    const w = this.container.clientWidth || (vv ? vv.width : window.innerWidth);
+    const h = this.container.clientHeight || (vv ? vv.height : window.innerHeight);
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -969,23 +1032,36 @@ export class KiroDesertEngine {
     const horse = this.getEquippedHorseSkin();
     const maxStamina = horse.maxStamina;
 
-    const forward = !!(this.keys.KeyW || this.keys.ArrowUp || this.touchInput.forward);
-    const backward = !!(this.keys.KeyS || this.keys.ArrowDown || this.touchInput.backward);
-    const left = !!(this.keys.KeyA || this.keys.ArrowLeft || this.touchInput.left);
-    const right = !!(this.keys.KeyD || this.keys.ArrowRight || this.touchInput.right);
-    const sprint = !!(this.keys.ShiftLeft || this.keys.ShiftRight || this.touchInput.sprint);
+    const touchActive = !!this.touchInput.touchActive;
+    const touchSteer = clamp(this.touchInput.touchSteer ?? 0, -1, 1);
+    const touchThrottle = clamp(this.touchInput.touchThrottle ?? 0, 0, 1);
 
-    const steerRate = 2.38 * (1 - clamp(Math.abs(p.v) / 165, 0, 0.32));
+    const keyForward = !!(this.keys.KeyW || this.keys.ArrowUp);
+    const keyBackward = !!(this.keys.KeyS || this.keys.ArrowDown);
+    const keyLeft = !!(this.keys.KeyA || this.keys.ArrowLeft);
+    const keyRight = !!(this.keys.KeyD || this.keys.ArrowRight);
+    const keySprint = !!(this.keys.ShiftLeft || this.keys.ShiftRight);
+
+    const forward = keyForward || touchActive || !!this.touchInput.forward;
+    const backward = keyBackward || !!this.touchInput.backward;
+    const left = keyLeft || !!this.touchInput.left;
+    const right = keyRight || !!this.touchInput.right;
+    const sprint = keySprint || (touchActive && touchThrottle >= 0.72) || !!this.touchInput.sprint;
+
+    const steerRate = 2.45 * (1 - clamp(Math.abs(p.v) / 170, 0, 0.3));
     let turnDir = 0;
     if (left) {
       p.a -= steerRate * dt;
       turnDir = -1;
-    }
-    if (right) {
+    } else if (right) {
       p.a += steerRate * dt;
       turnDir = 1;
+    } else if (Math.abs(touchSteer) > 0.04) {
+      // Direct analog steering from mobile finger direction!
+      p.a += steerRate * touchSteer * 1.15 * dt;
+      turnDir = touchSteer;
     }
-    p.turnDir = THREE.MathUtils.damp(p.turnDir, turnDir, 9, dt);
+    p.turnDir = THREE.MathUtils.damp(p.turnDir, turnDir, 10, dt);
 
     if (p.boostTimer > 0) p.boostTimer -= dt;
     if (p.stumbleTimer > 0) p.stumbleTimer -= dt;
@@ -1001,17 +1077,30 @@ export class KiroDesertEngine {
     let maxSpeed = 0;
     if (p.boostTimer > 0) maxSpeed = 78 + horse.speedBonus + Math.max(0, slopeBonus * 0.5);
     else if (forward && canSprint) maxSpeed = 63 + horse.speedBonus + slopeBonus;
-    else if (forward) maxSpeed = 48 + horse.speedBonus * 0.72 + slopeBonus;
+    else if (forward) {
+      const th = touchActive && !keyForward ? Math.max(0.75, touchThrottle) : 1;
+      maxSpeed = (48 + horse.speedBonus * 0.72 + slopeBonus) * th;
+    }
     if (p.stumbleTimer > 0) maxSpeed = Math.min(maxSpeed, 24 + horse.speedBonus * 0.35);
     if (inWater) maxSpeed *= 0.88;
 
-    if (p.boostTimer > 0) p.v = Math.min(maxSpeed, p.v + (74 + horse.accelBonus) * dt);
-    else if (forward) {
-      const accel = (canSprint ? 50 : 35) + horse.accelBonus + (slope < -0.05 ? 14 : 0);
+    if (p.boostTimer > 0) {
+      if (this.touchInput.touchMode && !touchActive && !keyForward) {
+        p.v *= Math.exp(-9.0 * dt);
+        if (Math.abs(p.v) < 1.2) p.v = 0;
+      } else {
+        p.v = Math.min(maxSpeed, p.v + (74 + horse.accelBonus) * dt);
+      }
+    } else if (forward) {
+      const accel = (canSprint ? 54 : 40) + horse.accelBonus + (slope < -0.05 ? 14 : 0);
       if (p.v < maxSpeed) p.v = Math.min(maxSpeed, p.v + accel * dt);
-      else p.v = THREE.MathUtils.damp(p.v, maxSpeed, 2.8, dt);
+      else p.v = THREE.MathUtils.damp(p.v, maxSpeed, 3.2, dt);
     } else if (backward) {
       p.v = Math.max(-14, p.v - 46 * dt);
+    } else if (this.touchInput.touchMode) {
+      // Crisp immediate stop when player lifts finger off the phone screen!
+      p.v *= Math.exp(-10.5 * dt);
+      if (Math.abs(p.v) < 1.5) p.v = 0;
     } else {
       p.v *= Math.exp(-2.1 * dt);
       if (Math.abs(p.v) < 0.25) p.v = 0;
@@ -1408,27 +1497,34 @@ export class KiroDesertEngine {
 
     if (this.mode === 'title') {
       if (this.garageOpen) {
+        const isPortrait = this.camera.aspect < 0.92;
         const orbit = Math.sin(this.simTime * 0.42) * 0.35;
         this._camTargetPos.set(
-          p.x + Math.cos(orbit) * 10.6,
-          p.y + 5.6,
-          p.z - 5.2 + Math.sin(orbit) * 4.5
+          p.x + Math.cos(orbit) * (isPortrait ? 12.2 : 10.6),
+          p.y + (isPortrait ? 6.2 : 5.6),
+          p.z - (isPortrait ? 6.2 : 5.2) + Math.sin(orbit) * 4.2
         );
         this.camera.position.lerp(this._camTargetPos, Math.min(1, dt * 4.5));
-        this._camLookAt.set(p.x - 1.2, p.y + 4.3, p.z + 1.2);
+        // On portrait phones shift look target DOWN slightly so the horse sits cleanly above the bottom sheet!
+        this._camLookAt.set(
+          p.x + (isPortrait ? 0 : -1.2),
+          p.y + (isPortrait ? 1.8 : 4.3),
+          p.z + (isPortrait ? 0.5 : 1.2)
+        );
         this._camCurLook.lerp(this._camLookAt, Math.min(1, dt * 5));
         this.camera.lookAt(this._camCurLook);
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 48, 5, dt);
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, isPortrait ? 52 : 48, 5, dt);
         this.camera.updateProjectionMatrix();
         return;
       }
-      const sway = Math.sin(this.simTime * 0.25) * 6;
-      this._camTargetPos.set(p.x + 15 + sway, p.y + 8.6, p.z - 15.5);
+      const isPortrait = this.camera.aspect < 0.9;
+      const sway = Math.sin(this.simTime * 0.25) * (isPortrait ? 4 : 6);
+      this._camTargetPos.set(p.x + (isPortrait ? 13 : 15) + sway, p.y + (isPortrait ? 9.5 : 8.6), p.z - (isPortrait ? 18.5 : 15.5));
       this.camera.position.lerp(this._camTargetPos, Math.min(1, dt * 3));
-      this._camLookAt.set(p.x, p.y + 5.0, p.z + 20);
+      this._camLookAt.set(p.x, p.y + (isPortrait ? 3.8 : 5.0), p.z + 18);
       this._camCurLook.lerp(this._camLookAt, Math.min(1, dt * 4));
       this.camera.lookAt(this._camCurLook);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 54, 4, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, isPortrait ? 60 : 54, 4, dt);
       this.camera.updateProjectionMatrix();
       return;
     }
@@ -1584,10 +1680,20 @@ export class KiroDesertEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', this.handleResize);
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('mouseup', this.handleMouseUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
     const el = this.renderer.domElement;
     el.removeEventListener('mousedown', this.handleMouseDown);
+    el.removeEventListener('touchstart', this.handleTouchStart);
+    el.removeEventListener('touchmove', this.handleTouchMove);
+    el.removeEventListener('touchend', this.handleTouchEnd);
+    el.removeEventListener('touchcancel', this.handleTouchEnd);
     el.removeEventListener('webglcontextlost', this.handleContextLost);
     this.clearStageGroup();
     this.textures.dispose();

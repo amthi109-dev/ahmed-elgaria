@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Coins,
   Eye,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -13,6 +15,8 @@ import {
 } from 'lucide-react';
 import { GarageModal } from './components/GarageModal';
 import { Minimap } from './components/Minimap';
+import { OfflineBadge, PWAInstallButton } from './components/PWAInstallButton';
+import { TouchGesturePad } from './components/TouchGesturePad';
 import { KiroDesertEngine } from './game/engine';
 import {
   CameraMode,
@@ -84,6 +88,87 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [dockOpen, setDockOpen] = useState(true);
   const [contextLost, setContextLost] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+
+  const tryEnterFullscreen = useCallback(() => {
+    try {
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (document.fullscreenElement) return;
+      if (el.requestFullscreen) {
+        const p = el.requestFullscreen();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } else if (el.webkitRequestFullscreen) {
+        el.webkitRequestFullscreen();
+      }
+    } catch {
+      // iOS Safari or iframe may disallow fullscreen; 100dvh still fills viewport
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) doc.exitFullscreen().catch(() => {});
+        else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+      } else {
+        tryEnterFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  }, [tryEnterFullscreen]);
+
+  const handleStartStage = useCallback(
+    (idx: number) => {
+      if (isTouchDevice) {
+        tryEnterFullscreen();
+        engineRef.current?.setTouchInput({
+          touchMode: true,
+          touchActive: false,
+          touchSteer: 0,
+          touchThrottle: 0,
+        });
+      }
+      engineRef.current?.startGame(idx);
+    },
+    [isTouchDevice, tryEnterFullscreen]
+  );
+
+  const handleTouchUpdate = useCallback((partial: Parameters<KiroDesertEngine['setTouchInput']>[0]) => {
+    engineRef.current?.setTouchInput(partial);
+  }, []);
+
+  const handleTouchJump = useCallback(() => {
+    engineRef.current?.setTouchInput({ jump: true });
+    engineRef.current?.setTouchInput({ jump: false });
+  }, []);
+
+  useEffect(() => {
+    const touch =
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(pointer: coarse)').matches ||
+        'ontouchstart' in window ||
+        navigator.maxTouchPoints > 0);
+    setIsTouchDevice(touch);
+
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -99,14 +184,42 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'KeyH') setDockOpen((prev) => !prev);
     };
+    const onBlur = () => {
+      engine.setTouchInput({
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        sprint: false,
+        jump: false,
+        lookBack: false,
+        touchActive: false,
+        touchSteer: 0,
+        touchThrottle: 0,
+      });
+    };
     window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
 
     return () => {
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (hud.mode !== 'playing') {
+      engineRef.current?.setTouchInput({
+        left: false,
+        right: false,
+        backward: false,
+        jump: false,
+        lookBack: false,
+      });
+    }
+  }, [hud.mode]);
 
   const cameraModes: Array<{ id: CameraMode; label: string }> = [
     { id: 'chase', label: 'مطاردة' },
@@ -204,38 +317,52 @@ export default function App() {
 
       {/* ============ TITLE OVERLAY ============ */}
       {hud.mode === 'title' && !contextLost && !hud.garageOpen && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-between py-6 sm:py-9 px-4 sm:px-6 pointer-events-none">
-          {/* Top bar with coins + sound */}
-          <div className="w-full max-w-5xl flex items-center justify-between pointer-events-auto">
-            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#140f0a]/84 border border-[#d4a44a]/40 text-[#f8d474] font-mono-num font-bold text-sm">
-              <Coins size={16} />
-              <span>{hud.coins} عملة</span>
+        <div className="scrollable-panel safe-hud-pad absolute inset-0 z-20 flex flex-col items-center justify-between gap-3 overflow-y-auto pointer-events-none">
+          {/* Top bar with coins + offline/install + fullscreen + sound */}
+          <div className="w-full max-w-5xl flex items-center justify-between gap-2 shrink-0 pointer-events-auto">
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#140f0a]/84 border border-[#d4a44a]/40 text-[#f8d474] font-mono-num font-bold text-xs sm:text-sm whitespace-nowrap">
+                <Coins size={15} />
+                <span>{hud.coins} عملة</span>
+              </div>
+              <OfflineBadge />
             </div>
-            <button
-              onClick={() => engineRef.current?.toggleMute()}
-              aria-label={hud.muted ? 'تشغيل الصوت' : 'كتم الصوت'}
-              className="w-9 h-9 flex items-center justify-center rounded-lg bg-[#140f0a]/84 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
-            >
-              {hud.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <PWAInstallButton />
+              <button
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                title={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                className="w-9 h-9 flex items-center justify-center rounded-lg bg-[#140f0a]/84 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+              >
+                {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+              <button
+                onClick={() => engineRef.current?.toggleMute()}
+                aria-label={hud.muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                className="w-9 h-9 flex items-center justify-center rounded-lg bg-[#140f0a]/84 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+              >
+                {hud.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+            </div>
           </div>
 
           {/* Center Title */}
-          <div className="text-center max-w-xl bg-[#120e0a]/72 border border-[#d4a44a]/35 rounded-xl px-7 py-5">
-            <p className="text-xs tracking-wide text-[#e8be6c] mb-1.5">
+          <div className="text-center max-w-xl bg-[#120e0a]/72 border border-[#d4a44a]/35 rounded-xl px-5 sm:px-7 py-3.5 sm:py-5 shrink-0">
+            <p className="text-[11px] sm:text-xs tracking-wide text-[#e8be6c] mb-1">
               سباق النجاة عبر هضاب الصحراء
             </p>
-            <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#fbf2de] tracking-tight mb-2">
+            <h1 className="font-display text-2xl sm:text-5xl font-bold text-[#fbf2de] tracking-tight mb-1.5">
               كيرو · سباق العاصفة
             </h1>
-            <p className="text-xs sm:text-sm text-[#dcccb1] leading-relaxed">
-              تجاوز الهضاب المتتالية، اقفز فوق الحواجز، وجمع العملات لترقية فارسك وجوادك بقدرات أقوى.
+            <p className="text-[11px] sm:text-sm text-[#dcccb1] leading-relaxed">
+              تجاوز الهضاب المتتالية، اقفز فوق الحواجز، واجمع العملات لترقية فارسك وجوادك.
             </p>
           </div>
 
           {/* Bottom Stage Selector + Garage + Start CTA */}
-          <div className="w-full max-w-2xl flex flex-col items-center gap-3 pointer-events-auto">
-            <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="w-full max-w-2xl flex flex-col items-center gap-2.5 shrink-0 pointer-events-auto">
+            <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2">
               {STAGES.map((st) => {
                 const active = hud.stageIndex === st.id;
                 const best = hud.bestTimes[st.id];
@@ -243,21 +370,21 @@ export default function App() {
                   <button
                     key={st.id}
                     onClick={() => engineRef.current?.selectStage(st.id)}
-                    className={`text-right rounded-lg p-3 border transition-all cursor-pointer ${
+                    className={`text-right rounded-lg p-2.5 sm:p-3 border transition-all cursor-pointer ${
                       active
                         ? 'bg-[#281e12]/94 border-[#f2c464]'
                         : 'bg-[#140f0a]/82 border-[#c99b49]/30 hover:border-[#c99b49]/65'
                     }`}
                   >
                     <div className="flex items-center justify-between mb-0.5">
-                      <span className="font-display font-bold text-sm text-[#fbf0d6]">
+                      <span className="font-display font-bold text-xs sm:text-sm text-[#fbf0d6]">
                         {st.number}. {st.name}
                       </span>
                       <span className="flex items-center gap-1 text-[11px] font-mono-num text-[#f8d474]">
                         <Coins size={11} /> {st.rewardCoins}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#cfbda0] leading-snug mb-1.5">
+                    <p className="text-[10px] sm:text-[11px] text-[#cfbda0] leading-snug mb-1">
                       {st.subtitle}
                     </p>
                     <div className="flex items-center justify-between text-[10px] text-[#bba787]">
@@ -275,18 +402,18 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <div className="w-full flex flex-wrap items-center justify-center gap-2">
               <button
-                onClick={() => engineRef.current?.startGame(hud.stageIndex)}
-                className="px-9 py-3 rounded-lg bg-[#d4a44a] hover:bg-[#e4b862] active:scale-[0.98] text-[#18120a] font-display text-lg font-bold shadow-lg transition-all cursor-pointer whitespace-nowrap"
+                onClick={() => handleStartStage(hud.stageIndex)}
+                className="flex-1 sm:flex-none px-7 sm:px-9 py-2.5 sm:py-3 rounded-lg bg-[#d4a44a] hover:bg-[#e4b862] active:scale-[0.98] text-[#18120a] font-display text-base sm:text-lg font-bold shadow-lg transition-all cursor-pointer whitespace-nowrap"
               >
                 ابدأ المرحلة {hud.stageNumber}
               </button>
               <button
                 onClick={() => engineRef.current?.setGarageOpen(true)}
-                className="flex items-center gap-2 px-5 py-3 rounded-lg bg-[#1d160f]/92 hover:bg-[#2c2116] text-[#f5e3ba] border border-[#d4a44a]/50 font-display text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
+                className="flex items-center justify-center gap-1.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#1d160f]/92 hover:bg-[#2c2116] text-[#f5e3ba] border border-[#d4a44a]/50 font-display text-sm sm:text-base font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Sparkles size={17} className="text-[#f5c64f]" />
+                <Sparkles size={16} className="text-[#f5c64f]" />
                 <span>الإسطبل والشخصيات</span>
               </button>
             </div>
@@ -310,8 +437,8 @@ export default function App() {
             onClose={() => engineRef.current?.setGarageOpen(false)}
           />
           <button
-            onClick={() => engineRef.current?.startGame(hud.stageIndex)}
-            className="hidden sm:flex items-center gap-2 absolute bottom-6 left-6 z-20 px-7 py-3 rounded-lg bg-[#d4a44a] hover:bg-[#e4b862] text-[#18120a] font-display text-lg font-bold shadow-lg cursor-pointer"
+            onClick={() => handleStartStage(hud.stageIndex)}
+            className="flex items-center gap-2 absolute top-[max(0.75rem,env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] sm:top-auto sm:bottom-6 sm:left-6 z-20 px-4 sm:px-7 py-2 sm:py-3 rounded-lg bg-[#d4a44a] hover:bg-[#e4b862] text-[#18120a] font-display text-sm sm:text-lg font-bold shadow-lg cursor-pointer"
           >
             انطلق للمرحلة {hud.stageNumber}
           </button>
@@ -321,8 +448,30 @@ export default function App() {
       {/* ============ ACTIVE GAME HUD ============ */}
       {hud.mode !== 'title' && !contextLost && (
         <>
-          {/* Top-Center Race Progress Bar */}
-          <div className="hidden sm:flex flex-col items-center absolute top-4 left-1/2 -translate-x-1/2 z-10 w-[310px] md:w-[360px] bg-[#140f0a]/82 border border-[#c99b49]/35 rounded-lg px-4 py-2.5 pointer-events-none">
+          {/* Mobile Ultra-Slim Top Race Progress Strip */}
+          <div className="sm:hidden absolute top-[max(0.4rem,env(safe-area-inset-top))] left-3 right-3 z-10 pointer-events-none">
+            <div className="flex items-center justify-between text-[10px] text-[#efe0c4] mb-0.5 px-1">
+              <span>المرحلة {hud.stageNumber}: {hud.stageName}</span>
+              <span className="font-mono-num text-[#f6cf78] font-bold">{hud.distanceLeftM} م</span>
+            </div>
+            <div className="relative w-full h-1.5 rounded-full bg-[#2a2118]/90 overflow-visible">
+              <div
+                className="absolute top-0 bottom-0 right-0 rounded-r-full bg-[#c25b28]/88"
+                style={{ width: `${stormPct}%` }}
+              />
+              <div
+                className="absolute top-0 bottom-0 right-0 rounded-r-full bg-[#d4a44a]/55"
+                style={{ width: `${hud.progressPct}%` }}
+              />
+              <div
+                className="absolute top-1/2 -translate-y-1/2 translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#fff3d1] border border-[#1b140d]"
+                style={{ right: `${hud.progressPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Top-Center Race Progress Bar (Desktop / Tablet) */}
+          <div className="hidden sm:flex flex-col items-center absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-10 w-[310px] md:w-[360px] bg-[#140f0a]/82 border border-[#c99b49]/35 rounded-lg px-4 py-2.5 pointer-events-none">
             <div className="w-full flex items-center justify-between text-[11px] text-[#e6d5b8] mb-1.5">
               <span>
                 المرحلة {hud.stageNumber}: {hud.stageName}
@@ -348,25 +497,25 @@ export default function App() {
           </div>
 
           {/* Top-Right Rider Metrics */}
-          <div className="absolute top-4 right-4 z-10 w-[220px] max-w-[calc(100vw-130px)] bg-[#140f0a]/82 border border-[#c99b49]/35 rounded-lg p-3.5 pointer-events-none">
-            <div className="flex items-baseline justify-between mb-2">
-              <span className="font-display font-bold text-lg text-[#f7ecd2] leading-none font-mono-num">
-                {hud.speedKmh} <span className="text-xs font-normal text-[#d8c49e]">كم/س</span>
+          <div className="absolute top-[max(2.1rem,calc(env(safe-area-inset-top)+1.7rem))] sm:top-[max(1rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-10 w-[162px] sm:w-[220px] bg-[#140f0a]/82 border border-[#c99b49]/35 rounded-lg p-2.5 sm:p-3.5 pointer-events-none">
+            <div className="flex items-baseline justify-between mb-1.5 sm:mb-2">
+              <span className="font-display font-bold text-base sm:text-lg text-[#f7ecd2] leading-none font-mono-num">
+                {hud.speedKmh} <span className="text-[10px] sm:text-xs font-normal text-[#d8c49e]">كم/س</span>
               </span>
-              <span className={`text-xs font-medium ${hud.boosting ? 'text-[#fde047]' : 'text-[#d8b772]'}`}>
+              <span className={`text-[10px] sm:text-xs font-medium ${hud.boosting ? 'text-[#fde047]' : 'text-[#d8b772]'}`}>
                 {hud.gaitLabel}
               </span>
             </div>
 
             {/* Stamina bar */}
-            <div className="mb-2.5">
-              <div className="flex justify-between text-[11px] text-[#e3d4ba] mb-1">
+            <div className="mb-1.5 sm:mb-2.5">
+              <div className="flex justify-between text-[10px] sm:text-[11px] text-[#e3d4ba] mb-0.5 sm:mb-1">
                 <span>طاقة الجواد</span>
                 <span className="font-mono-num">
                   {hud.stamina}/{hud.maxStamina}
                 </span>
               </div>
-              <div className="h-2 rounded bg-[#2d241b] overflow-hidden">
+              <div className="h-1.5 sm:h-2 rounded bg-[#2d241b] overflow-hidden">
                 <div
                   className="h-full transition-all duration-100"
                   style={{
@@ -377,7 +526,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-xs pt-2 border-t border-[#c99b49]/20">
+            <div className="flex items-center justify-between text-[11px] sm:text-xs pt-1.5 sm:pt-2 border-t border-[#c99b49]/20">
               <span className="text-[#dfd0b6]">بُعد العاصفة</span>
               <span
                 className={`font-mono-num font-bold ${
@@ -388,19 +537,19 @@ export default function App() {
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#d5c3a4] mt-1">
+            <div className="hidden sm:flex items-center justify-between text-[11px] text-[#d5c3a4] mt-1">
               <span>التضاريس</span>
               <span className={hud.slopeLabel === 'نزول سريع' ? 'text-[#86efac]' : hud.slopeLabel === 'صعود هضبة' ? 'text-[#fdba74]' : 'text-[#e8d9be]'}>
                 {hud.slopeLabel}
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#d5c3a4] mt-1">
+            <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-[#d5c3a4] mt-0.5 sm:mt-1">
               <span>الوقت</span>
               <span className="font-mono-num">{formatTime(hud.elapsedSec)}</span>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#f8d474] mt-1 font-bold">
+            <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-[#f8d474] mt-0.5 sm:mt-1 font-bold">
               <span className="flex items-center gap-1">
                 <Coins size={11} /> العملات
               </span>
@@ -408,51 +557,81 @@ export default function App() {
             </div>
 
             {hud.inOasis && (
-              <div className="mt-1.5 text-[11px] text-[#5eead4]">واحة: تتجدد طاقة الجواد</div>
+              <div className="mt-1 text-[10px] sm:text-[11px] text-[#5eead4]">واحة: تتجدد طاقة الجواد</div>
             )}
           </div>
 
           {/* Top-Left Minimap & Controls */}
-          <div className="absolute top-4 left-4 z-10 flex flex-col items-start gap-2">
+          <div className="absolute top-[max(2.1rem,calc(env(safe-area-inset-top)+1.7rem))] sm:top-[max(1rem,env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] z-10 flex flex-col items-start gap-1.5 sm:gap-2">
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => engineRef.current?.togglePause()}
                 title="إيقاف مؤقت (Esc)"
                 aria-label="إيقاف مؤقت"
-                className="w-9 h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+                className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
               >
-                {hud.mode === 'paused' ? <Play size={16} /> : <Pause size={16} />}
+                {hud.mode === 'paused' ? <Play size={15} /> : <Pause size={15} />}
               </button>
               <button
                 onClick={() => engineRef.current?.toggleMute()}
                 title="الصوت (M)"
                 aria-label={hud.muted ? 'تشغيل الصوت' : 'كتم الصوت'}
-                className="w-9 h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+                className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
               >
-                {hud.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
               </button>
+              <button
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+              >
+                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+              {isTouchDevice && (
+                <button
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    engineRef.current?.setTouchInput({ lookBack: true });
+                  }}
+                  onPointerUp={() => engineRef.current?.setTouchInput({ lookBack: false })}
+                  onPointerLeave={() => engineRef.current?.setTouchInput({ lookBack: false })}
+                  onPointerCancel={() => engineRef.current?.setTouchInput({ lookBack: false })}
+                  aria-label="انظر للعاصفة"
+                  title="انظر للعاصفة"
+                  className={`w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                    hud.lookingBack
+                      ? 'bg-[#b45309] border-[#fde047] text-[#fef3c7]'
+                      : 'bg-[#140f0a]/82 border-[#c99b49]/35 text-[#f2e2c4]'
+                  }`}
+                >
+                  <Eye size={15} />
+                </button>
+              )}
             </div>
 
-            <Minimap
-              playerX={hud.playerX}
-              playerZ={hud.playerZ}
-              playerA={hud.playerA}
-              stormZ={hud.stormZ}
-              startZ={hud.startZ}
-              finishZ={hud.finishZ}
-              entities={hud.minimapEntities}
-            />
+            <div className="origin-top-left scale-90 sm:scale-100">
+              <Minimap
+                playerX={hud.playerX}
+                playerZ={hud.playerZ}
+                playerA={hud.playerA}
+                stormZ={hud.stormZ}
+                startZ={hud.startZ}
+                finishZ={hud.finishZ}
+                entities={hud.minimapEntities}
+              />
+            </div>
 
-            <div className="text-[11px] text-[#e4d5ba] bg-[#140f0a]/78 px-2.5 py-1 rounded border border-[#c99b49]/25 whitespace-nowrap">
+            <div className="hidden sm:block text-[11px] text-[#e4d5ba] bg-[#140f0a]/78 px-2.5 py-1 rounded border border-[#c99b49]/25 whitespace-nowrap">
               {hud.timeLabel} · {hud.checkpointReached}/{hud.checkpointTotal} بوابات
             </div>
           </div>
 
-          {/* Toast Banner */}
+          {/* Toast Banner (positioned cleanly above touch controls on phones) */}
           {hud.toast && (
             <div
               key={hud.toast.id}
-              className={`animate-toast-in pointer-events-none absolute bottom-24 sm:bottom-28 left-1/2 -translate-x-1/2 z-20 px-5 py-2 rounded-lg text-sm font-medium whitespace-nowrap border ${
+              className={`animate-toast-in pointer-events-none absolute top-[max(10.5rem,calc(env(safe-area-inset-top)+9.8rem))] sm:top-auto sm:bottom-28 left-1/2 -translate-x-1/2 z-20 px-4 sm:px-5 py-1.5 sm:py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap border ${
                 hud.toast.tone === 'gold'
                   ? 'bg-[#261b0c]/92 border-[#e0b454]/60 text-[#fde6a2]'
                   : hud.toast.tone === 'warn'
@@ -464,8 +643,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Collapsible Bottom Control Dock */}
-          <div className="hidden md:flex flex-col items-center absolute bottom-4 left-1/2 -translate-x-1/2 z-10">
+          {/* Collapsible Bottom Control Dock (desktop non-touch only) */}
+          <div className={`${isTouchDevice ? 'hidden' : 'hidden md:flex'} flex-col items-center absolute bottom-4 left-1/2 -translate-x-1/2 z-10`}>
             <button
               onClick={() => setDockOpen((v) => !v)}
               className="flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#140f0a]/85 border border-b-0 border-[#c99b49]/35 text-[11px] text-[#e2c68c] hover:text-[#f8e6ba] transition-colors cursor-pointer whitespace-nowrap"
@@ -542,69 +721,12 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile Touch Controls */}
-          <div className="md:hidden absolute bottom-4 left-4 right-4 z-10 flex items-end justify-between pointer-events-none">
-            <div className="flex items-center gap-2 pointer-events-auto">
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ lookBack: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ lookBack: false })}
-                onPointerCancel={() => engineRef.current?.setTouchInput({ lookBack: false })}
-                className="w-12 h-12 rounded-full bg-[#140f0a]/85 border border-[#c99b49]/50 flex items-center justify-center text-[#f5e3be]"
-                aria-label="انظر للعاصفة"
-              >
-                <Eye size={18} />
-              </button>
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ jump: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ jump: false })}
-                className="w-14 h-14 rounded-full bg-[#d4a44a] border border-[#f5d58c] text-sm font-bold text-[#18120a]"
-                aria-label="قفز"
-              >
-                قفز
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1 pointer-events-auto">
-              <div />
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ forward: true, sprint: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ forward: false, sprint: false })}
-                onPointerCancel={() => engineRef.current?.setTouchInput({ forward: false, sprint: false })}
-                className="w-11 h-11 rounded-md bg-[#140f0a]/85 border border-[#c99b49]/40 text-lg"
-                aria-label="انطلاق"
-              >
-                ↑
-              </button>
-              <div />
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ right: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ right: false })}
-                onPointerCancel={() => engineRef.current?.setTouchInput({ right: false })}
-                className="w-11 h-11 rounded-md bg-[#140f0a]/85 border border-[#c99b49]/40 text-lg"
-                aria-label="يمين"
-              >
-                →
-              </button>
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ backward: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ backward: false })}
-                onPointerCancel={() => engineRef.current?.setTouchInput({ backward: false })}
-                className="w-11 h-11 rounded-md bg-[#140f0a]/85 border border-[#c99b49]/40 text-lg"
-                aria-label="إبطاء"
-              >
-                ↓
-              </button>
-              <button
-                onPointerDown={() => engineRef.current?.setTouchInput({ left: true })}
-                onPointerUp={() => engineRef.current?.setTouchInput({ left: false })}
-                onPointerCancel={() => engineRef.current?.setTouchInput({ left: false })}
-                className="w-11 h-11 rounded-md bg-[#140f0a]/85 border border-[#c99b49]/40 text-lg"
-                aria-label="يسار"
-              >
-                ←
-              </button>
-            </div>
-          </div>
+          {/* Mobile Full-Screen Direct Gesture Controls: hold to move, drag to steer, lift to stop, swipe UP to jump */}
+          <TouchGesturePad
+            active={isTouchDevice && hud.mode === 'playing'}
+            onUpdate={handleTouchUpdate}
+            onJump={handleTouchJump}
+          />
         </>
       )}
 

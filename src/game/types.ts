@@ -526,4 +526,8 @@ export interface ControlInput {
   sprint: boolean;
   jump: boolean;
   lookBack: boolean;
+  touchMode?: boolean;
+  touchActive?: boolean;
+  touchSteer?: number; // -1 (left) to +1 (right)
+  touchThrottle?: number; // 0 to 1
 }
