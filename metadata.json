@@ -1,0 +1,6 @@
+{
+  "name": "كيرو - الصحراء 3D",
+  "description": "لعبة قتال وفروسية ثلاثية الأبعاد في قلب الصحراء العربية مع عالم مفتوح، واحات، قافلة، عواصف رملية، وليل ونهار ديناميكي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

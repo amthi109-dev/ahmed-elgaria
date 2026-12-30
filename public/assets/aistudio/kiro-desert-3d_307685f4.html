@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>كيرو - الصحراء 3D</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:Tahoma,Arial,sans-serif;color:#fff}
+  canvas{display:block}
+  #hud{position:fixed;top:10px;right:10px;background:rgba(0,0,0,.5);padding:10px 14px;border-radius:8px;font-size:14px;line-height:1.7;min-width:230px;pointer-events:none}
+  .bar{height:8px;background:#333;border-radius:4px;margin:2px 0 6px}
+  .bar>div{height:100%;border-radius:4px}
+  #msg{position:fixed;bottom:60px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:10px 20px;border-radius:8px;font-size:18px;display:none;white-space:nowrap}
+  #help{position:fixed;bottom:10px;left:10px;font-size:13px;opacity:.75;background:rgba(0,0,0,.45);padding:6px 10px;border-radius:6px}
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud"></div>
+<div id="msg"></div>
+<div id="help">↑ تسريع | ← → توجيه | مسافة: ضربة | Q: صد | E: قفز | Enter: إعادة البدء</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// ============ الإعدادات ============
+const WORLD = 4000, PI2 = Math.PI * 2;
+const R = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
+const wrapA = a => { while (a > Math.PI) a -= PI2; while (a < -Math.PI) a += PI2; return a; };
+const OBJ = ['اقتل 6 من قطاع الطرق لحماية القافلة', 'توجّه إلى الأطلال في الشمال الغربي', 'المهمة مكتملة ✔'];
+
+// ============ الخريطة (بيانات) ============
+const oases = [], ruins = [], canyons = [], dunes = [];
+for (let i = 0; i < 7; i++) oases.push({ x: R(300, WORLD - 300), z: R(300, WORLD - 300), r: 110 });
+const LANDMARK = { x: 800, z: 800, w: 140, h: 100 };
+ruins.push(LANDMARK);
+for (let i = 0; i < 7; i++) ruins.push({ x: R(300, WORLD - 300), z: R(300, WORLD - 300), w: 140, h: 100 });
+for (let i = 0; i < 12; i++) canyons.push({ x: R(200, WORLD - 400), z: R(200, WORLD - 400), w: R(180, 320), h: R(60, 90) });
+for (let i = 0; i < 260; i++) dunes.push({ x: R(0, WORLD), z: R(0, WORLD), rx: R(60, 150), ry: R(25, 60), ry2: R(0, 3) });
+
+function inCanyon(x, z, r = 14) {
+  for (const c of canyons)
+    if (x + r > c.x && x - r < c.x + c.w && z + r > c.z && z - r < c.z + c.h) return true;
+  return false;
+}
+
+// ============ Renderer / Scene ============
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xe0b680, 0.0012);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 2000);
+
+// ============ HDRI (سماء إجرائية) + Golden Hour ============
+function makeSky() {
+  const s = new Sky();
+  s.scale.setScalar(4500);
+  s.material.uniforms.turbidity.value = 6;
+  s.material.uniforms.rayleigh.value = 2.5;
+  s.material.uniforms.mieCoefficient.value = 0.005;
+  s.material.uniforms.mieDirectionalG.value = 0.8;
+  return s;
+}
+const skyBg = makeSky();
+scene.add(skyBg);
+const sunVec = new THREE.Vector3();
+function setSunElevation(elevDeg) {
+  sunVec.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elevDeg), THREE.MathUtils.degToRad(200));
+  skyBg.material.uniforms.sunPosition.value.copy(sunVec);
+}
+// بيئة الإضاءة للانعكاسات (IBL) من السماء وقت الغروب
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envSky = makeSky();
+const envScene = new THREE.Scene();
+envScene.add(envSky);
+envSky.material.uniforms.sunPosition.value.setFromSphericalCoords(1, THREE.MathUtils.degToRad(82), THREE.MathUtils.degToRad(200));
+scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+
+// ============ الإضاءة ============
+const sun = new THREE.DirectionalLight(0xffc27a, 2.4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 400 });
+scene.add(sun, sun.target);
+const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x9c7040, 0.6);
+scene.add(hemi);
+const torchLights = oases.slice(0, 3).map(o => {
+  const l = new THREE.PointLight(0xffb060, 0, 60, 2);
+  l.position.set(o.x, 6, o.z + o.r + 6);
+  scene.add(l);
+  return l;
+});
+
+// ============ مواد PBR ============
+function sandTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), img = g.createImageData(256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 190 + Math.random() * 65;
+    img.data[i] = v; img.data[i + 1] = v * 0.8; img.data[i + 2] = v * 0.55; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(200, 200);
+  return t;
+}
+const matSand = new THREE.MeshStandardMaterial({ map: sandTexture(), color: 0xe0b070, roughness: 1, metalness: 0 });
+const matDune = new THREE.MeshStandardMaterial({ color: 0xc8925a, roughness: 1 });
+const matStone = new THREE.MeshStandardMaterial({ color: 0xb8a27a, roughness: 0.9, metalness: 0 });
+const matCanyon = new THREE.MeshStandardMaterial({ color: 0x6e4b2e, roughness: 0.95 });
+const matSteel = new THREE.MeshPhysicalMaterial({ color: 0xdfe3e8, metalness: 1, roughness: 0.25, clearcoat: 0.3 });
+const matLeather = new THREE.MeshPhysicalMaterial({ color: 0x5a3a20, roughness: 0.7, clearcoat: 0.05 });
+const matShield = new THREE.MeshPhysicalMaterial({ color: 0x8a5a2a, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.1 });
+const matEmber = new THREE.MeshStandardMaterial({ color: 0xff8a2a, emissive: 0xff6a10, emissiveIntensity: 0.3 });
+const matPalm = new THREE.MeshStandardMaterial({ color: 0x3c8d3c, roughness: 0.8 });
+const matTent = new THREE.MeshStandardMaterial({ color: 0x9c3e2a, roughness: 0.95 });
+
+// ============ الأرض ============
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD, WORLD), matSand);
+ground.rotation.x = -Math.PI / 2;
+ground.position.set(WORLD / 2, 0, WORLD / 2);
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ============ Instancing: كثبان / كانيونات / أطلال / خيام / نخيل ============
+const dummy = new THREE.Object3D();
+function instanced(geo, mat, list, fn) {
+  const m = new THREE.InstancedMesh(geo, mat, list.length);
+  list.forEach((o, i) => {
+    const d = fn(o);
+    dummy.position.set(d.x, d.y, d.z);
+    dummy.rotation.set(0, d.ry || 0, 0);
+    dummy.scale.set(d.sx, d.sy, d.sz);
+    dummy.updateMatrix();
+    m.setMatrixAt(i, dummy.matrix);
+  });
+  m.castShadow = m.receiveShadow = true;
+  m.instanceMatrix.needsUpdate = true;
+  scene.add(m);
+  return m;
+}
+
+// كثبان: Sphere مُسطّحة نصف مدفونة
+instanced(new THREE.SphereGeometry(1, 24, 16), matDune, dunes, d => ({
+  x: d.x, y: -d.ry * 0.3, z: d.z, ry: d.ry2,
+  sx: d.rx, sy: d.ry, sz: d.rx * 0.7
+}));
+
+// كانيونات: RoundedBox (Bevel)
+instanced(new RoundedBoxGeometry(1, 1, 1, 3, 0.8), matCanyon, canyons, c => ({
+  x: c.x + c.w / 2, y: 7, z: c.z + c.h / 2, sx: c.w, sy: 14, sz: c.h
+}));
+
+// أطلال: كتل حجر مشطوفة الحواف
+instanced(new RoundedBoxGeometry(1, 1, 1, 3, 0.4), matStone, ruins, r => ({
+  x: r.x + r.w / 2, y: 3, z: r.z + r.h / 2, sx: r.w, sy: 6, sz: r.h
+}));
+
+// نخيل وواحات
+const palms = [];
+oases.forEach(o => {
+  for (let i = 0; i < 6; i++) {
+    const a = i / 6 * PI2;
+    palms.push({ x: o.x + Math.cos(a) * (o.r + 10), z: o.z + Math.sin(a) * (o.r + 10) });
+  }
+});
+instanced(new THREE.CylinderGeometry(0.5, 0.7, 10, 8).translate(0, 5, 0), matLeather, palms, p => ({ x: p.x, y: 0, z: p.z, sx: 1, sy: 1, sz: 1 }));
+instanced(new THREE.SphereGeometry(4, 12, 8), matPalm, palms, p => ({ x: p.x, y: 10, z: p.z, sx: 1, sy: 0.4, sz: 1 }));
+
+// مياه الواحات: Reflector (انعكاس مستوٍ كتقريب للـ Ray Tracing)
+oases.forEach(o => {
+  const water = new Reflector(new THREE.CircleGeometry(o.r, 48), {
+    clipBias: 0.003, textureWidth: 512, textureHeight: 512, color: 0x3a8fa0
+  });
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(o.x, 0.15, o.z);
+  scene.add(water);
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(o.r + 25, o.r + 25, 0.3, 48), matSand);
+  rim.position.set(o.x, 0.05, o.z);
+  scene.add(rim);
+});
+
+// مشاعل / مناقل تشتعل عند الغروب (Emission)
+const flames = [];
+oases.forEach(o => {
+  const f = new THREE.Mesh(new THREE.SphereGeometry(1.2, 12, 10), matEmber.clone());
+  f.position.set(o.x - o.r - 8, 3, o.z);
+  scene.add(f); flames.push(f);
+});
+
+// خيام القافلة (cones)
+const tents = [];
+for (let i = 0; i < 8; i++) tents.push({ x: 620 + (i % 4) * 24, z: 2300 + Math.floor(i / 4) * 24 });
+instanced(new THREE.ConeGeometry(5, 6, 4), matTent, tents, t => ({ x: t.x, y: 3, z: t.z, sx: 1, sy: 1, sz: 1 }));
+
+// جمال القافلة: RoundedBox (جسم + رقبة + رأس)
+const camels = [];
+for (let i = 0; i < 6; i++) camels.push({ x: 2400 + i * 14, z: 2100 + (i % 2) * 10 });
+instanced(new RoundedBoxGeometry(1, 1, 1, 3, 0.4), matLeather, camels, c => ({ x: c.x, y: 6, z: c.z, sx: 9, sy: 6, sz: 4 }));
+instanced(new RoundedBoxGeometry(1, 1, 1, 3, 0.3), matLeather, camels, c => ({ x: c.x + 4, y: 10, z: c.z, sx: 2, sy: 5, sz: 2 }));
+
+// ============ الخيول والفرسان (Rig) ============
+function makeHorse(color) {
+  const group = new THREE.Group();
+  const matHorse = new THREE.MeshPhysicalMaterial({ color, roughness: 0.75, clearcoat: 0.1 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(1.1, 3.6, 10, 24).rotateX(Math.PI / 2), matHorse);
+  body.position.y = 3.2; body.castShadow = true;
+  group.add(body);
+  const neck = new THREE.Mesh(new THREE.CapsuleGeometry(0.55, 1.2, 8, 16), matHorse);
+  neck.position.set(0, 4.0, 2.4); neck.rotation.x = 0.7;
+  group.add(neck);
+  const head = new THREE.Mesh(new RoundedBoxGeometry(0.9, 1.0, 1.9, 3, 0.3), matHorse);
+  head.position.set(0, 4.3, 3.5); head.rotation.x = 0.2;
+  group.add(head);
+  const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.3, 1.6, 8), matLeather);
+  tail.position.set(0, 3.4, -3.2); tail.rotation.x = 0.6;
+  group.add(tail);
+  const legs = [];
+  const legOffsets = [[-0.5, 2.6, 2.0, 0], [0.5, 2.6, 2.0, Math.PI], [-0.5, 2.6, -2.0, Math.PI], [0.5, 2.6, -2.0, 0]];
+  for (const [x, y, z, off] of legOffsets) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, z);
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 2.4, 12), matHorse);
+    shin.position.y = -1.2; shin.castShadow = true;
+    pivot.add(shin);
+    group.add(pivot);
+    legs.push({ pivot, off });
+  }
+  return { group, legs, body, matHorse };
+}
+
+function makeRider(withShield) {
+  const rider = new THREE.Group();
+  const torso = new THREE.Group();
+  torso.position.y = 0;
+  const robe = new THREE.Mesh(new RoundedBoxGeometry(1.0, 1.6, 0.7, 3, 0.2), new THREE.MeshStandardMaterial({ color: 0xefe3c2, roughness: 0.95 }));
+  robe.position.y = 1.0; robe.castShadow = true;
+  torso.add(robe);
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.45, 14, 10, 0, PI2, 0, Math.PI / 2), matSteel);
+  helmet.position.y = 2.1;
+  torso.add(helmet);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), new THREE.MeshStandardMaterial({ color: 0xc68e6a, roughness: 0.8 }));
+  head.position.y = 1.9;
+  torso.add(head);
+  const swordPivot = new THREE.Group();
+  swordPivot.position.set(0.6, 1.3, 0);
+  const blade = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.05, 1.6, 2, 0.02), matSteel);
+  blade.position.z = 0.8;
+  swordPivot.add(blade);
+  torso.add(swordPivot);
+  let shieldPivot = null;
+  if (withShield) {
+    shieldPivot = new THREE.Group();
+    shieldPivot.position.set(-0.6, 1.2, 0.2);
+    const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.08, 24), matShield);
+    shield.rotation.x = Math.PI / 2;
+    shieldPivot.add(shield);
+    torso.add(shieldPivot);
+  }
+  rider.add(torso);
+  return { rider, torso, swordPivot, shieldPivot };
+}
+
+function makeMount(color, shielded) {
+  const horse = makeHorse(color);
+  const r = makeRider(shielded);
+  r.rider.position.set(0, 4.3, -0.3);
+  const root = new THREE.Group();
+  root.add(horse.group, r.rider);
+  return { root, horse, rider: r };
+}
+
+// ============ اللاعب ============
+const playerMount = makeMount(0x8b5a2b, true);
+scene.add(playerMount.root);
+playerMount.root.traverse(o => { if (o.isMesh) o.castShadow = true; });
+
+// ============ الحالة ============
+let G;
+function reset() {
+  G = {
+    p: { x: WORLD / 2, z: WORLD / 2, a: -Math.PI / 2, v: 0, hp: 100, hs: 100, cool: 0, swing: 0, block: false, hurt: 0, y: 0, vy: 0, land: 0, prevV: 0, aim: 0, bob: 0, phase: 0 },
+    en: [], kills: 0, t: 0.1, storm: false, stormT: R(3000, 4000),
+    spawnT: 0, over: false, stage: 0, msgT: 0,
+    sandPts: []
+  };
+  for (const e of enemies) scene.remove(e.mount.root);
+  enemies.length = 0;
+  for (let i = 0; i < 5; i++) spawn();
+  showMsg('ابدأ رحلتك في الصحراء... قطاع الطرق يهاجمون القافلة!');
+}
+const enemies = [];
+
+function spawn() {
+  const p = G.p, ang = R(0, PI2), d = R(700, 950);
+  const m = makeMount(0x7a2e1a, false);
+  scene.add(m.root);
+  const e = {
+    x: clamp(p.x + Math.cos(ang) * d, 50, WORLD - 50),
+    z: clamp(p.z + Math.sin(ang) * d, 50, WORLD - 50),
+    a: R(0, PI2), v: 0, hp: 50, cool: 0, knock: 0, hurt: 0, dead: false,
+    flank: Math.random() < 0.5 ? 0.7 : -0.7, mount: m, phase: 0
+  };
+  enemies.push(e);
+  G.en = enemies;
+}
+
+function showMsg(t) { msgEl.textContent = t; msgEl.style.display = 'block'; G.msgT = 240; }
+const msgEl = document.getElementById('msg');
+const hud = document.getElementById('hud');
+
+// ============ الهجوم ============
+function attack() {
+  const p = G.p;
+  for (const e of enemies) {
+    if (e.dead) continue;
+    if (dist(e.x, e.z, p.x, p.z) < 75) {
+      const ang = Math.atan2(e.z - p.z, e.x - p.x);
+      if (Math.abs(wrapA(ang - p.a)) < 0.9) {
+        const dmg = 10 + p.v * 2.4;
+        e.hp -= dmg; e.hurt = 10;
+        e.x += Math.cos(p.a) * 6; e.z += Math.sin(p.a) * 6;
+        if (e.hp <= 0) { e.dead = true; G.kills++; }
+        else if (p.v > 5 && dmg >= 24 && e.knock <= 0) { e.knock = 160; showMsg('أسقطت فارساً عن جواده!'); }
+      }
+    }
+  }
+}
+
+// ============ التحديث (الفيزياء والمنطق) ============
+function update() {
+  const p = G.p;
+  G.t = (G.t + 1 / 14400) % 1;
+  const elev = Math.sin(G.t * PI2) * 70;
+  const sunAmt = Math.max(0, Math.sin(G.t * PI2));
+  const night = Math.max(0, 1 - sunAmt * 4);
+
+  G.stormT--;
+  if (G.stormT <= 0) {
+    G.storm = !G.storm;
+    G.stormT = G.storm ? 900 : R(3600, 5000);
+    if (G.storm) showMsg('عاصفة رملية! الرؤية قلّت جداً');
+  }
+
+  // توجيه وسرعة الحصان
+  const turn = 0.034 * (1 - Math.min(p.v, 9) / 12);
+  let turnDir = 0;
+  if (keys.ArrowLeft) { p.a -= turn; turnDir = -1; }
+  if (keys.ArrowRight) { p.a += turn; turnDir = 1; }
+  const maxV = p.hs > 15 ? 9 : 4;
+  if (keys.ArrowUp) p.v = Math.min(p.v + 0.09, maxV);
+  else if (keys.ArrowDown) p.v = Math.max(p.v - 0.2, 0);
+  else p.v *= 0.985;
+
+  // الإرهاق
+  if (p.v > 5) p.hs -= 0.22 * (1 + sunAmt * 0.8) * (G.storm ? 1.3 : 1);
+  else p.hs += 0.07;
+  p.hs = clamp(p.hs, 0, 100);
+
+  // القفز (Suspension: landing compression)
+  if (keys.KeyE && p.y <= 0 && p.vy === 0) p.vy = 0.55;
+  p.vy -= 0.03;
+  p.y += p.vy;
+  if (p.y <= 0) {
+    if (p.vy < -0.3) p.land = 1;
+    p.y = 0; p.vy = 0;
+  }
+  p.land *= 0.9;
+
+  // الحركة مع التصادم
+  const nx = p.x + Math.cos(p.a) * p.v, nz = p.z + Math.sin(p.a) * p.v;
+  if (!inCanyon(nx, nz)) { p.x = clamp(nx, 20, WORLD - 20); p.z = clamp(nz, 20, WORLD - 20); }
+  else p.v *= 0.2;
+  p.phase += p.v * 0.35;
+  p.accel = p.v - p.prevV; p.prevV = p.v;
+  p.turnDir = turnDir;
+
+  // الواحات والبرد
+  const inOasis = oases.some(o => dist(p.x, p.z, o.x, o.z) < o.r);
+  if (inOasis) { p.hp = Math.min(100, p.hp + 0.08); p.hs = Math.min(100, p.hs + 0.2); }
+  else if (night > 0.4) p.hp -= 0.015 * night;
+
+  if (p.cool > 0) p.cool--;
+  if (p.swing > 0) p.swing--;
+  if (p.hurt > 0) p.hurt--;
+  p.block = !!keys.KeyQ;
+  if (keys.Space && p.cool <= 0) { p.cool = 26; p.swing = 14; attack(); }
+
+  // الأعداء
+  for (const e of enemies) {
+    if (e.hurt > 0) e.hurt--;
+    if (e.cool > 0) e.cool--;
+    if (e.dead) continue;
+    if (e.knock > 0) { e.knock--; e.v *= 0.8; e.x += Math.cos(e.a) * e.v; e.z += Math.sin(e.a) * e.v; continue; }
+
+    const d = dist(e.x, e.z, p.x, p.z), ang = Math.atan2(p.z - e.z, p.x - e.x);
+    let target, sp;
+    if (d > 260) { target = ang + e.flank * 0.5; sp = 3.2; }
+    else if (d > 65) { target = ang + e.flank; sp = 2.4; }
+    else {
+      target = ang; sp = 0.6;
+      if (e.cool <= 0 && Math.abs(wrapA(ang - e.a)) < 0.9) {
+        e.cool = 55;
+        let dmg = 9;
+        const fromEnemy = Math.atan2(e.z - p.z, e.x - p.x);
+        if (p.block && Math.abs(wrapA(fromEnemy - p.a)) < 1.2) dmg *= 0.15;
+        p.hp -= dmg; p.hurt = 8;
+      }
+    }
+    e.a += clamp(wrapA(target - e.a), -0.045, 0.045);
+    e.v += (sp - e.v) * 0.05;
+    const ox = e.x, oz = e.z;
+    e.x = clamp(e.x + Math.cos(e.a) * e.v, 20, WORLD - 20);
+    e.z = clamp(e.z + Math.sin(e.a) * e.v, 20, WORLD - 20);
+    if (inCanyon(e.x, e.z, 18)) { e.x = ox; e.z = oz; }
+    e.phase += e.v * 0.35;
+  }
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    if (enemies[i].dead) { scene.remove(enemies[i].mount.root); enemies.splice(i, 1); }
+  }
+
+  G.spawnT--;
+  if (G.spawnT <= 0 && enemies.length < 7) { spawn(); G.spawnT = 200; }
+
+  // المهمة
+  if (G.stage === 0 && G.kills >= 6) { G.stage = 1; showMsg('أنقذت القافلة! الأثر يقود إلى أطلال في الشمال الغربي...'); }
+  if (G.stage === 1 && dist(p.x, p.z, LANDMARK.x + LANDMARK.w / 2, LANDMARK.z + LANDMARK.h / 2) < 140) {
+    G.stage = 2; showMsg('وجدت النقش المكسور... الحضارة المنسية تكشف سرّها!');
+  }
+
+  if (p.hp <= 0) { p.hp = 0; G.over = true; }
+  return { elev, sunAmt, night };
+}
+
+// ============ مزامنة المشاهد + الرِّج (Rig) ============
+const tmpV = new THREE.Vector3();
+function syncMesh(mount, o, opts) {
+  const { root, horse, rider } = mount;
+  const speed = clamp(Math.abs(o.v) / 9, 0, 1);
+  root.position.set(o.x, o.y || 0, o.z);
+  root.rotation.y = Math.PI / 2 - o.a;
+
+  // Suspension: Pitch من التسارع، Roll من الانعطاف، وbob مع الخطوة
+  const bob = Math.abs(Math.sin(o.phase)) * 0.2 * speed;
+  horse.group.position.y = bob - (o.land || 0) * 0.5;
+  horse.group.rotation.x = clamp(-(o.accel || 0) * 0.6, -0.15, 0.15);
+  horse.group.rotation.z = clamp((o.turnDir || 0) * speed * -0.08, -0.12, 0.12);
+  if (opts.knocked) horse.group.rotation.z = -1.2;
+
+  // Rig: أرجل تتحرك بالتتابع (trot)
+  for (const l of horse.legs) {
+    l.pivot.rotation.x = Math.sin(o.phase + l.off) * 0.6 * speed;
+  }
+
+  // Rider torso aiming: يلف الجذع نحو الهدف
+  rider.torso.rotation.y = clamp(opts.aim || 0, -1.2, 1.2);
+  if (rider.shieldPivot) rider.shieldPivot.rotation.y = o.block ? 0.5 : 0;
+  rider.swordPivot.rotation.y = o.swing > 0 ? lerp(1.2, -1.2, 1 - o.swing / 14) : 0;
+
+  // Emission التوهج الخاص بالضوء المعتدل للفرسان
+  horse.matHorse.emissive.setHex(opts.hurt > 0 ? 0x552200 : 0x000000);
+}
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function nearestAim(o, list) {
+  let best = null, bd = 20;
+  for (const e of list) {
+    if (e.dead) continue;
+    const d = dist(e.x, e.z, o.x, o.z);
+    if (d < bd) { bd = d; best = e; }
+  }
+  if (!best) return 0;
+  return wrapA(Math.atan2(best.z - o.z, best.x - o.x) - o.a);
+}
+
+// ============ الكاميرا ============
+function updateCamera() {
+  const p = G.p;
+  const fx = Math.cos(p.a), fz = Math.sin(p.a);
+  const target = tmpV.set(p.x - fx * 20, 9, p.z - fz * 20);
+  camera.position.lerp(target, 0.08);
+  camera.lookAt(p.x + fx * 5, 3, p.z + fz * 5);
+}
+
+// ============ الطقس والجو ============
+const sandGeo = new THREE.BufferGeometry();
+const sandPos = new Float32Array(1200 * 3);
+for (let i = 0; i < 1200; i++) {
+  sandPos[i * 3] = R(-40, 40); sandPos[i * 3 + 1] = R(0, 12); sandPos[i * 3 + 2] = R(-40, 40);
+}
+sandGeo.setAttribute('position', new THREE.BufferAttribute(sandPos, 3));
+const sandPts = new THREE.Points(sandGeo, new THREE.PointsMaterial({ color: 0xe8c08a, size: 0.25, transparent: true, opacity: 0.8 }));
+scene.add(sandPts);
+
+// ============ Motion Blur ============
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const afterimage = new AfterimagePass(0.6);
+composer.addPass(afterimage);
+composer.addPass(new OutputPass());
+
+// ============ الرسم ============
+function render(dt) {
+  const p = G.p;
+  const { elev, sunAmt, night } = update();
+  setSunElevation(elev);
+
+  // الشمس تتبع اللاعب وزاويتها تتغير
+  sunVec.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elev), THREE.MathUtils.degToRad(200));
+  sun.position.set(p.x + sunVec.x * 150, Math.max(20, sunVec.y * 150), p.z + sunVec.z * 150);
+  sun.target.position.set(p.x, 0, p.z);
+  sun.intensity = Math.max(0, sunVec.y) * 2.4;
+  sun.color.setHSL(0.08, 0.9, lerp(0.7, 0.95, sunAmt));
+  hemi.intensity = 0.25 + 0.4 * sunAmt + 0.2 * night;
+  renderer.toneMappingExposure = 0.9 + 0.2 * sunAmt;
+
+  // المشاعل والتوهج (Emission)
+  torchLights.forEach(l => l.intensity = night * 6);
+  flames.forEach(f => f.material.emissiveIntensity = 0.3 + night * 2.5);
+
+  // Fog: العاصفة تكثّف الجو
+  const targetDensity = G.storm ? 0.02 : (night > 0.4 ? 0.0045 : 0.0012);
+  scene.fog.density = lerp(scene.fog.density, targetDensity, 0.02);
+  scene.fog.color.lerp(G.storm ? new THREE.Color(0xc89060) : new THREE.Color(0xe0b680), 0.02);
+
+  // الجزيئات
+  sandPts.visible = G.storm;
+  sandPts.position.set(p.x, 0, p.z);
+  if (G.storm) {
+    const arr = sandPts.geometry.attributes.position.array;
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i] -= 0.6 + Math.random() * 0.4;
+      if (arr[i] < -40) arr[i] += 80;
+    }
+    sandPts.geometry.attributes.position.needsUpdate = true;
+  }
+
+  // Motion blur حسب السرعة
+  afterimage.uniforms.damp.value = clamp(0.3 + (p.v / 9) * 0.5 + (p.swing > 0 ? 0.1 : 0), 0.3, 0.9);
+
+  // مزامنة الحصان واللاعب
+  const pAim = nearestAim(p, enemies);
+  syncMesh(playerMount, { ...p, x: p.x, z: p.z, y: p.y }, { aim: pAim, hurt: p.hurt });
+  for (const e of enemies) {
+    syncMesh(e.mount, { ...e, y: 0 }, { aim: wrapA(Math.atan2(p.z - e.z, p.x - e.x) - e.a), hurt: e.hurt, knocked: e.knock > 0 });
+  }
+
+  updateCamera();
+  skyBg.material.uniforms.sunPosition.value.copy(sunVec);
+  composer.render();
+}
+
+// ============ HUD ============
+function updateHud() {
+  const p = G.p;
+  const sunAmt = Math.max(0, Math.sin(G.t * PI2));
+  const timeName = sunAmt > 0.75 ? 'ظهيرة حارّة' : sunAmt > 0.15 ? 'ضوء النهار' : 'ليل بارد';
+  hud.innerHTML =
+    `<b>كيرو 3D</b><br>
+     الصحة: ${Math.ceil(p.hp)}<div class="bar"><div style="width:${p.hp}%;background:#c0392b"></div></div>
+     الحصان: ${Math.ceil(p.hs)}<div class="bar"><div style="width:${p.hs}%;background:#e67e22"></div></div>
+     الوقت: ${timeName}<br>
+     الطقس: ${G.storm ? 'عاصفة رملية 🌪' : 'صافٍ'}<br>
+     القتلى: ${G.kills}<br>
+     الهدف: ${OBJ[G.stage]}`;
+}
+
+// ============ الإدخال ============
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.code === 'Enter' && G.over) reset();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+// ============ الحلقة الرئيسية ============
+reset();
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!G.over) render(dt);
+  else composer.render();
+  updateHud();
+  if (G.msgT > 0) { G.msgT--; if (G.msgT === 0) msgEl.style.display = 'none'; }
+  if (G.over) showMsg('انتهت الرحلة... اضغط Enter للإعادة');
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
