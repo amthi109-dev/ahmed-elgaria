@@ -3,14 +3,24 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register service worker so the entire 3D game is cached for offline play
+// Clean up any stale dev service workers and register production SW safely
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({
-    immediate: true,
-    onOfflineReady() {
-      // App shell and procedural game engine are cached for offline play
-    },
-  });
+  if (import.meta.env.PROD) {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError() {
+          // Ignore inside restricted iframe previews
+        },
+      });
+    } catch {
+      // Ignore registration failure in unsupported contexts
+    }
+  } else {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((r) => r.unregister().catch(() => {}));
+    }).catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

@@ -914,7 +914,7 @@ export class KiroDesertEngine {
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.touchInput.touchMode) return;
     this.audio.unlock();
     if (e.button === 0) {
       this.isDragging = true;
@@ -938,6 +938,9 @@ export class KiroDesertEngine {
   private handleKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) e.preventDefault();
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+      this.touchInput.touchMode = false;
+    }
     this.audio.unlock();
     this.keys[code] = true;
     if ((code === 'Space' || code === 'KeyE') && this.mode === 'playing') this.queuedJump = true;
@@ -1557,7 +1560,8 @@ export class KiroDesertEngine {
     this._camCurLook.lerp(this._camLookAt, 1 - Math.exp(-11 * dt));
     this.camera.lookAt(this._camCurLook);
 
-    const targetFov = 56 + clamp((p.v - 20) / 54, 0, 1) * 18 + (p.boostTimer > 0 ? 6 : 0);
+    const portraitBoost = this.camera.aspect < 0.9 ? clamp((0.9 - this.camera.aspect) * 28, 0, 14) : 0;
+    const targetFov = 56 + portraitBoost + clamp((p.v - 20) / 54, 0, 1) * 16 + (p.boostTimer > 0 ? 6 : 0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
       this.camera.updateProjectionMatrix();

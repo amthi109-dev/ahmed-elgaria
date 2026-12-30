@@ -4,6 +4,8 @@ import {
   ChevronUp,
   Coins,
   Eye,
+  Hand,
+  Keyboard,
   Maximize2,
   Minimize2,
   Pause,
@@ -90,45 +92,111 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [touchModeEnabled, setTouchModeEnabled] = useState(false);
+  const [fsNotice, setFsNotice] = useState<string | null>(null);
+  const fsNoticeTimerRef = useRef<number | null>(null);
 
-  const tryEnterFullscreen = useCallback(() => {
-    try {
+  const showFsNotice = useCallback((msg: string) => {
+    setFsNotice(msg);
+    if (fsNoticeTimerRef.current !== null) window.clearTimeout(fsNoticeTimerRef.current);
+    fsNoticeTimerRef.current = window.setTimeout(() => {
+      setFsNotice(null);
+      fsNoticeTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  const tryEnterFullscreen = useCallback(
+    async (notifyIfBlocked = false) => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+
       const el = document.documentElement as HTMLElement & {
         webkitRequestFullscreen?: () => Promise<void> | void;
       };
-      if (document.fullscreenElement) return;
-      if (el.requestFullscreen) {
-        const p = el.requestFullscreen();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } else if (el.webkitRequestFullscreen) {
-        el.webkitRequestFullscreen();
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      try {
+        if (el.requestFullscreen) {
+          try {
+            await el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+          } catch {
+            await el.requestFullscreen();
+          }
+          return;
+        }
+        if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+          return;
+        }
+        if (notifyIfBlocked) {
+          showFsNotice(
+            isIOS
+              ? 'على آيفون: افتح الرابط المباشر في Safari واضغط «إضافة إلى الشاشة الرئيسية» لملء الشاشة الكامل.'
+              : 'متصفحك لا يدعم ملء الشاشة التلقائي هنا — افتح الرابط المباشر للعبة.'
+          );
+        }
+      } catch {
+        if (notifyIfBlocked) {
+          showFsNotice(
+            inIframe
+              ? 'نافذة المعاينة تمنع ملء الشاشة — افتح الرابط المباشر للعبة في المتصفح.'
+              : isIOS
+                ? 'على آيفون: اختر «إضافة إلى الشاشة الرئيسية» من Safari لملء الشاشة الكامل.'
+                : 'تعذّر تفعيل ملء الشاشة تلقائياً — جرّب فتح الرابط المباشر في المتصفح.'
+          );
+        }
       }
-    } catch {
-      // iOS Safari or iframe may disallow fullscreen; 100dvh still fills viewport
-    }
-  }, []);
+    },
+    [showFsNotice]
+  );
 
   const toggleFullscreen = useCallback(() => {
-    try {
-      const doc = document as Document & {
-        webkitFullscreenElement?: Element | null;
-        webkitExitFullscreen?: () => Promise<void> | void;
-      };
-      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      try {
         if (doc.exitFullscreen) doc.exitFullscreen().catch(() => {});
         else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
-      } else {
-        tryEnterFullscreen();
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
+    } else {
+      void tryEnterFullscreen(true);
     }
   }, [tryEnterFullscreen]);
 
+  const toggleTouchMode = useCallback(() => {
+    setTouchModeEnabled((prev) => {
+      const next = !prev;
+      engineRef.current?.setTouchInput({
+        touchMode: next,
+        touchActive: false,
+        touchSteer: 0,
+        touchThrottle: 0,
+      });
+      return next;
+    });
+  }, []);
+
+  const handleTouchDetected = useCallback(() => {
+    setIsTouchDevice(true);
+    setTouchModeEnabled(true);
+    engineRef.current?.setTouchInput({ touchMode: true });
+  }, []);
+
   const handleStartStage = useCallback(
     (idx: number) => {
-      if (isTouchDevice) {
-        tryEnterFullscreen();
+      if (isTouchDevice || touchModeEnabled) {
+        void tryEnterFullscreen(false);
         engineRef.current?.setTouchInput({
           touchMode: true,
           touchActive: false,
@@ -138,7 +206,7 @@ export default function App() {
       }
       engineRef.current?.startGame(idx);
     },
-    [isTouchDevice, tryEnterFullscreen]
+    [isTouchDevice, touchModeEnabled, tryEnterFullscreen]
   );
 
   const handleTouchUpdate = useCallback((partial: Parameters<KiroDesertEngine['setTouchInput']>[0]) => {
@@ -157,6 +225,13 @@ export default function App() {
         'ontouchstart' in window ||
         navigator.maxTouchPoints > 0);
     setIsTouchDevice(touch);
+    setTouchModeEnabled(touch);
+
+    const onFirstTouch = () => {
+      setIsTouchDevice(true);
+      setTouchModeEnabled(true);
+    };
+    window.addEventListener('touchstart', onFirstTouch, { passive: true, once: true });
 
     const onFsChange = () => {
       const doc = document as Document & { webkitFullscreenElement?: Element | null };
@@ -165,8 +240,10 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
     return () => {
+      window.removeEventListener('touchstart', onFirstTouch);
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
+      if (fsNoticeTimerRef.current !== null) window.clearTimeout(fsNoticeTimerRef.current);
     };
   }, []);
 
@@ -327,15 +404,16 @@ export default function App() {
               </div>
               <OfflineBadge />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap justify-end">
               <PWAInstallButton />
               <button
                 onClick={toggleFullscreen}
                 aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
                 title={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="w-9 h-9 flex items-center justify-center rounded-lg bg-[#140f0a]/84 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+                className="h-9 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 rounded-lg bg-[#140f0a]/88 border border-[#d4a44a]/45 text-[#f7e7c4] hover:bg-[#2a2016] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                <span>{isFullscreen ? 'تصغير' : 'ملء الشاشة'}</span>
               </button>
               <button
                 onClick={() => engineRef.current?.toggleMute()}
@@ -584,11 +662,25 @@ export default function App() {
                 onClick={toggleFullscreen}
                 title={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
                 aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-md bg-[#140f0a]/82 border border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016] transition-colors cursor-pointer"
+                className="h-8 sm:h-9 px-2 sm:px-2.5 flex items-center justify-center gap-1 rounded-md bg-[#140f0a]/86 border border-[#d4a44a]/45 text-[#f7e7c4] hover:bg-[#2a2016] text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                <span className="hidden sm:inline">{isFullscreen ? 'تصغير' : 'ملء الشاشة'}</span>
               </button>
-              {isTouchDevice && (
+              <button
+                onClick={toggleTouchMode}
+                title={touchModeEnabled ? 'وضع اللمس / الضغط مفعّل' : 'تفعيل التحرك بالضغط على الشاشة'}
+                aria-label={touchModeEnabled ? 'إيقاف وضع اللمس' : 'تفعيل وضع اللمس'}
+                className={`h-8 sm:h-9 px-2 sm:px-2.5 flex items-center justify-center gap-1 rounded-md border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  touchModeEnabled
+                    ? 'bg-[#d4a44a]/90 border-[#ffe082] text-[#18120a]'
+                    : 'bg-[#140f0a]/82 border-[#c99b49]/35 text-[#f2e2c4] hover:bg-[#2a2016]'
+                }`}
+              >
+                {touchModeEnabled ? <Hand size={14} /> : <Keyboard size={14} />}
+                <span className="hidden sm:inline">{touchModeEnabled ? 'تحكم باللمس' : 'كيبورد'}</span>
+              </button>
+              {(isTouchDevice || touchModeEnabled) && (
                 <button
                   onPointerDown={(e) => {
                     e.preventDefault();
@@ -643,8 +735,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Collapsible Bottom Control Dock (desktop non-touch only) */}
-          <div className={`${isTouchDevice ? 'hidden' : 'hidden md:flex'} flex-col items-center absolute bottom-4 left-1/2 -translate-x-1/2 z-10`}>
+          {/* Collapsible Bottom Control Dock (desktop keyboard mode only) */}
+          <div className={`${touchModeEnabled ? 'hidden' : 'hidden md:flex'} flex-col items-center absolute bottom-4 left-1/2 -translate-x-1/2 z-10`}>
             <button
               onClick={() => setDockOpen((v) => !v)}
               className="flex items-center gap-1.5 px-3 py-1 rounded-t-md bg-[#140f0a]/85 border border-b-0 border-[#c99b49]/35 text-[11px] text-[#e2c68c] hover:text-[#f8e6ba] transition-colors cursor-pointer whitespace-nowrap"
@@ -721,13 +813,25 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile Full-Screen Direct Gesture Controls: hold to move, drag to steer, lift to stop, swipe UP to jump */}
+          {/* Full-Screen Direct Press/Touch Gesture Controls: always active for touch/pen, plus mouse when touchModeEnabled */}
           <TouchGesturePad
-            active={isTouchDevice && hud.mode === 'playing'}
+            active={hud.mode === 'playing'}
+            allowMouse={touchModeEnabled}
+            onTouchDetected={handleTouchDetected}
             onUpdate={handleTouchUpdate}
             onJump={handleTouchJump}
           />
         </>
+      )}
+
+      {/* Honest Fullscreen Notice (shown only when browser/iOS/iframe blocks requestFullscreen) */}
+      {fsNotice && (
+        <div
+          onClick={() => setFsNotice(null)}
+          className="fixed top-[max(4rem,calc(env(safe-area-inset-top)+3.5rem))] left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md px-4 py-2.5 rounded-lg bg-[#261b0c]/96 border border-[#f2c464]/65 text-[#fde8ad] text-xs sm:text-sm text-center leading-relaxed shadow-xl cursor-pointer"
+        >
+          {fsNotice}
+        </div>
       )}
 
       {/* ============ PAUSE OVERLAY ============ */}
